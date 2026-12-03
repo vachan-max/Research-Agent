@@ -35,6 +35,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     HRFlowable,
     Paragraph,
+    PageBreak,
     Preformatted,
     SimpleDocTemplate,
     Spacer,
@@ -51,6 +52,7 @@ class ResearchRequest(BaseModel):
     """Request body for starting a research run."""
 
     query: str = Field(min_length=1, description="Question to research.")
+    target_pages: str = Field(default="standard", pattern="^(brief|standard|deep_dive)$", description="Desired report length: brief, standard, or deep_dive.")
 
 
 class SourceReviewRequest(BaseModel):
@@ -140,6 +142,61 @@ def clean_markdown_text(md_text: str) -> str:
     )
 
 
+def _clean_export_markdown(md_text: str) -> str:
+    """Turn Markdown that arrived as literal text into readable export text."""
+    # Keep link labels while dropping destinations, which is especially useful
+    # for model-generated TOCs that contain Markdown link syntax inside HTML.
+    md_text = re.sub(r"(?<!!)\[([^\]]+)\]\((?:<)?[^)\s>]+(?:>)?(?:\s+['\"][^'\"]*['\"])?\)", r"\1", md_text)
+    md_text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", md_text)
+    md_text = re.sub(r"(?<!\\)(\*\*|__)(.+?)\1", r"\2", md_text)
+    md_text = re.sub(r"(?<!\\)(\*|_)([^\n]+?)\1", r"\2", md_text)
+    return md_text
+
+
+def _format_toc_entries(value: str) -> list[tuple[str, bool]]:
+    """Split TOC text into entries and attach wrapped page numbers to titles."""
+    value = html.unescape(re.sub(r"<[^>]+>", "", value))
+    # Treat long leader runs as separators so page numbers remain at the end of
+    # the corresponding entry instead of wrapping as orphaned text.
+    value = re.sub(r"[.\u2026·_]{3,}", " | ", value)
+    lines = [re.sub(r"\s+", " ", line).strip() for line in re.split(r"[\r\n|]+", value)]
+    lines = [line for line in lines if line]
+
+    entries: list[str] = []
+    pending_page: str | None = None
+    for line in lines:
+        page_match = re.fullmatch(r"\d+", line)
+        if page_match:
+            pending_page = line
+            if entries:
+                entries[-1] = f"{entries[-1]}\t{line}"
+                pending_page = None
+            continue
+
+        # Split packed entries when an explicit section number begins. Require
+        # a start or separator so section numbers such as 10. remain intact.
+        pieces = re.split(r"(?<!\S)(?=\d+(?:\.\d+)*\.\s+)", line)
+        for piece in pieces:
+            piece = piece.strip()
+            if not piece:
+                continue
+            # If a prior title has no page number and a new numbered entry
+            # starts, preserve each as a separate line.
+            entries.append(piece)
+            if pending_page is not None:
+                entries[-1] = f"{entries[-1]}\t{pending_page}"
+                pending_page = None
+    if pending_page is not None and entries:
+        entries[-1] = f"{entries[-1]}\t{pending_page}"
+
+    formatted: list[tuple[str, bool]] = []
+    for entry in entries:
+        entry = re.sub(r"\s+", " ", entry).strip()
+        if entry:
+            formatted.append((entry, bool(re.match(r"\d+\.\d+", entry))))
+    return formatted
+
+
 def _clean_pdf_text(value: str, font_name: str) -> str:
     """Normalize whitespace and punctuation and replace glyphs absent in the PDF font."""
     value = clean_markdown_text(value)
@@ -168,7 +225,7 @@ async def health() -> dict[str, str]:
 def export_pdf(request: ExportRequest) -> Response:
     """Render structured Markdown content as a styled PDF attachment."""
     font_names = _ensure_pdf_fonts()
-    cleaned_markdown = _clean_pdf_text(clean_markdown_text(request.report_markdown), font_names[0])
+    cleaned_markdown = _clean_pdf_text(_clean_export_markdown(clean_markdown_text(request.report_markdown)), font_names[0])
     rendered_html = markdown.markdown(
         cleaned_markdown,
         extensions=["tables", "fenced_code", "nl2br"],
@@ -183,9 +240,9 @@ def export_pdf(request: ExportRequest) -> Response:
         alignment=TA_LEFT, spaceAfter=14,
     )
     heading_styles = {
-        1: ParagraphStyle("ResearchH1", parent=sample_styles["Heading1"], fontName=font_names[1], fontSize=18, leading=22, textColor=colors.HexColor("#0f172a"), spaceBefore=15, spaceAfter=7, keepWithNext=True),
-        2: ParagraphStyle("ResearchH2", parent=sample_styles["Heading2"], fontName=font_names[1], fontSize=14, leading=18, textColor=colors.HexColor("#1e293b"), spaceBefore=12, spaceAfter=6, keepWithNext=True),
-        3: ParagraphStyle("ResearchH3", parent=sample_styles["Heading3"], fontName=font_names[1], fontSize=11, leading=14, textColor=colors.HexColor("#334155"), spaceBefore=9, spaceAfter=4, keepWithNext=True),
+        1: ParagraphStyle("ResearchH1", parent=sample_styles["Heading1"], fontName=font_names[1], fontSize=18, leading=22, textColor=colors.HexColor("#0f172a"), spaceBefore=18, spaceAfter=9, keepWithNext=True),
+        2: ParagraphStyle("ResearchH2", parent=sample_styles["Heading2"], fontName=font_names[1], fontSize=14, leading=18, textColor=colors.HexColor("#1e293b"), spaceBefore=18, spaceAfter=9, keepWithNext=True),
+        3: ParagraphStyle("ResearchH3", parent=sample_styles["Heading3"], fontName=font_names[1], fontSize=11, leading=14, textColor=colors.HexColor("#334155"), spaceBefore=18, spaceAfter=9, keepWithNext=True),
     }
     body_style = ParagraphStyle(
         "ResearchBody", parent=sample_styles["BodyText"], fontName=font_names[0],
@@ -222,10 +279,18 @@ def export_pdf(request: ExportRequest) -> Response:
             self.row: list[Paragraph] = []
             self.list_stack: list[tuple[str, int]] = []
             self.open_links = 0
+            self.in_toc = False
+            self.toc_has_content = False
+            self.toc_break_pending = False
+            self.toc_text: list[str] = []
+            self.toc_block_content: list[str] = []
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
             attributes = dict(attrs)
-            if tag == "table":
+            if tag == "section" and attributes.get("id", "").casefold() == "toc":
+                self.in_toc = True
+                self.toc_has_content = False
+            elif tag == "table":
                 self.rows = []
             elif tag == "tr":
                 self.row = []
@@ -244,6 +309,23 @@ def export_pdf(request: ExportRequest) -> Response:
                     self.list_stack[-1] = (list_kind, count)
                     marker = "&#8226; " if list_kind == "ul" else f"{count}. "
                     self.parts.append(marker)
+            elif self.in_toc and tag in {"a", "strong", "b", "em", "i", "code", "br"} and self.block_tag is None:
+                # TOC markup is sometimes emitted as inline HTML inside <section>,
+                # without a paragraph/list wrapper. Keep it in a synthetic block so
+                # it is rendered just like the DOCX export's free text.
+                if tag == "a":
+                    href = attributes.get("href") or ""
+                    if href.startswith(("http://", "https://", "mailto:")):
+                        self.toc_block_content.append(f'<link href="{html.escape(href, quote=True)}" color="#2563eb">')
+                        self.open_links += 1
+                elif tag in {"strong", "b"}:
+                    self.toc_block_content.append("<b>")
+                elif tag in {"em", "i"}:
+                    self.toc_block_content.append("<i>")
+                elif tag == "code":
+                    self.toc_block_content.append(f'<font name="{font_names[0]}">')
+                elif tag == "br":
+                    self._flush_toc_inline()
             elif tag in {"strong", "b"}:
                 self._append("<b>")
             elif tag in {"em", "i"}:
@@ -261,7 +343,24 @@ def export_pdf(request: ExportRequest) -> Response:
                 story.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#cbd5e1"), spaceBefore=5, spaceAfter=10))
 
         def handle_endtag(self, tag: str) -> None:
-            if tag in {"th", "td"} and self.in_cell:
+            if tag == "section" and self.in_toc:
+                self._flush_block()
+                self._flush_toc_inline()
+                if self.toc_has_content:
+                    story.append(PageBreak())
+                    self.toc_break_pending = True
+                self.in_toc = False
+            elif self.in_toc and self.block_tag is None and tag in {"a", "strong", "b", "em", "i", "code"}:
+                if tag == "a" and self.open_links:
+                    self.toc_block_content.append("</link>")
+                    self.open_links -= 1
+                elif tag in {"strong", "b"}:
+                    self.toc_block_content.append("</b>")
+                elif tag in {"em", "i"}:
+                    self.toc_block_content.append("</i>")
+                elif tag == "code":
+                    self.toc_block_content.append("</font>")
+            elif tag in {"th", "td"} and self.in_cell:
                 if self.cell_is_header:
                     self.cell_parts.append("</b>")
                 content = "".join(self.cell_parts).strip() or " "
@@ -308,8 +407,33 @@ def export_pdf(request: ExportRequest) -> Response:
                 self._flush_block()
 
         def handle_data(self, data: str) -> None:
+            if "[PAGE_BREAK]" in data:
+                before, *after = data.split("[PAGE_BREAK]", 1)
+                if before:
+                    escaped_before = html.escape(before, quote=False)
+                    if self.in_toc and self.block_tag is None and not self.in_cell:
+                        self.toc_block_content.append(escaped_before)
+                    else:
+                        self._append(escaped_before)
+                if self.in_toc:
+                    self._flush_toc_inline()
+                self._flush_block()
+                if self.toc_break_pending:
+                    self.toc_break_pending = False
+                if after and after[0]:
+                    escaped_after = html.escape(after[0], quote=False)
+                    if self.in_toc and self.block_tag is None and not self.in_cell:
+                        self.toc_block_content.append(escaped_after)
+                    else:
+                        self._append(escaped_after)
+                return
+            if self.in_toc and data.strip():
+                self.toc_has_content = True
             escaped = html.escape(data, quote=False)
-            self._append(escaped)
+            if self.in_toc and self.block_tag is None and not self.in_cell:
+                self._append_toc_inline(data)
+            else:
+                self._append(escaped)
 
         def _append(self, value: str) -> None:
             if self.in_cell:
@@ -331,8 +455,43 @@ def export_pdf(request: ExportRequest) -> Response:
                 story.append(Paragraph(content, heading_styles[level]))
             elif tag == "pre":
                 story.append(Preformatted(html.unescape(content), code_style, maxLineLength=95))
+            elif self.in_toc:
+                self._append_toc_paragraphs(content)
             else:
                 story.append(Paragraph(content, paragraph_styles.get(tag, body_style)))
+
+        def _flush_toc_inline(self) -> None:
+            content = "".join(self.toc_block_content).strip()
+            self.toc_block_content = []
+            self._append_toc_paragraphs(content)
+
+        def _append_toc_paragraphs(self, content: str) -> None:
+            for entry, nested in _format_toc_entries(content):
+                title, separator, page = entry.partition("\t")
+                page_text = f'<font name="{font_names[0]}">{html.escape(page)}</font>' if separator else ""
+                paragraph = html.escape(title, quote=False)
+                if page_text:
+                    paragraph += f'<font name="{font_names[0]}">  {html.escape(page)}</font>'
+                style = ParagraphStyle(
+                    "ResearchTocEntryNested" if nested else "ResearchTocEntry",
+                    parent=body_style,
+                    leftIndent=18 if nested else 0,
+                    rightIndent=0,
+                    spaceAfter=3,
+                    leading=13,
+                    splitLongWords=0,
+                )
+                story.append(Paragraph(paragraph, style))
+
+        def _append_toc_inline(self, data: str) -> None:
+            if "\n" in data or "\r" in data:
+                for line_index, line in enumerate(re.split(r"[\r\n]+", data)):
+                    if line_index:
+                        self._flush_toc_inline()
+                    if line:
+                        self.toc_block_content.append(html.escape(line, quote=False))
+                return
+            self.toc_block_content.append(html.escape(data, quote=False))
 
     table_cell_style = ParagraphStyle("ResearchTableCell", parent=body_style, fontSize=8, leading=11, spaceAfter=0, wordWrap="CJK")
     table_header_style = ParagraphStyle("ResearchTableHeader", parent=table_cell_style, fontName=font_names[1], textColor=colors.HexColor("#0f172a"))
@@ -367,7 +526,7 @@ def export_pdf(request: ExportRequest) -> Response:
 @app.post("/api/export/docx")
 def export_docx(request: ExportRequest) -> Response:
     """Convert parsed Markdown headings, paragraphs, lists, and tables to DOCX."""
-    cleaned_markdown = clean_markdown_text(request.report_markdown)
+    cleaned_markdown = _clean_export_markdown(clean_markdown_text(request.report_markdown))
     rendered_html = markdown.markdown(
         cleaned_markdown,
         extensions=["tables", "fenced_code", "nl2br"],
@@ -410,10 +569,20 @@ def export_docx(request: ExportRequest) -> Response:
             self.cell_runs: list[tuple[str, bool, bool, bool]] | None = None
             self.cell_header = False
             self.in_pre = False
+            self.in_toc = False
+            self.toc_has_content = False
+            self.toc_break_pending = False
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            attributes = dict(attrs)
+            if tag == "section" and attributes.get("id", "").casefold() == "toc":
+                self.in_toc = True
+                self.toc_has_content = False
+                return
             if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
-                self.paragraph = document.add_heading("", level=int(tag[1]))
+                level = int(tag[1])
+                self.paragraph = document.add_heading("", level=level)
+                self.paragraph.paragraph_format.keep_with_next = True
             elif tag == "p" and self.paragraph is None and self.cell_runs is None:
                 self.paragraph = document.add_paragraph()
             elif tag in {"ul", "ol"}:
@@ -444,7 +613,13 @@ def export_docx(request: ExportRequest) -> Response:
                     self.paragraph.add_run().add_break()
 
         def handle_endtag(self, tag: str) -> None:
-            if tag in {"td", "th"} and self.cell_runs is not None:
+            if tag == "section" and self.in_toc:
+                self._flush_toc()
+                if self.toc_has_content:
+                    document.add_page_break()
+                    self.toc_break_pending = True
+                self.in_toc = False
+            elif tag in {"td", "th"} and self.cell_runs is not None:
                 self.row.append((self.cell_runs, self.cell_header))
                 self.cell_runs = None
             elif tag == "tr":
@@ -469,8 +644,26 @@ def export_docx(request: ExportRequest) -> Response:
                 self.paragraph = None
 
         def handle_data(self, data: str) -> None:
+            if "[PAGE_BREAK]" in data:
+                before, *after = data.split("[PAGE_BREAK]", 1)
+                if before:
+                    self._append_data(before)
+                if self.toc_break_pending:
+                    self.toc_break_pending = False
+                self.paragraph = None
+                if after and after[0]:
+                    self._append_data(after[0])
+                return
+            if self.in_toc and data.strip():
+                self.toc_has_content = True
+            self._append_data(data)
+
+        def _append_data(self, data: str) -> None:
             if self.cell_runs is not None:
                 self._append_cell_text(data)
+                return
+            if self.in_toc:
+                self.toc_text.append(data)
                 return
             if not data.strip() and self.paragraph is None:
                 return
@@ -481,6 +674,21 @@ def export_docx(request: ExportRequest) -> Response:
             run.italic = self.italic > 0
             if self.code or self.in_pre:
                 run.font.name = "Consolas"
+
+        def _flush_toc(self) -> None:
+            text = "".join(self.toc_text).strip()
+            self.toc_text = []
+            for entry, nested in _format_toc_entries(text):
+                title, separator, page = entry.partition("\t")
+                paragraph = document.add_paragraph()
+                paragraph.paragraph_format.left_indent = Inches(0.25 if nested else 0)
+                paragraph.paragraph_format.first_line_indent = Inches(-0.15 if nested else 0)
+                paragraph.paragraph_format.space_after = Pt(3)
+                paragraph.paragraph_format.keep_together = True
+                paragraph.add_run(title)
+                if separator:
+                    page_run = paragraph.add_run(f"\t{page}")
+                    page_run.font.name = "Aptos"
 
         def _append_cell_text(self, text: str) -> None:
             assert self.cell_runs is not None
@@ -553,7 +761,7 @@ async def stream_research(request: ResearchRequest) -> EventSourceResponse:
         review_future: asyncio.Future[list[dict[str, str]]] | None = None
         try:
             async for update in agent_app.astream(
-                {"query": request.query}, config=config, stream_mode="updates"
+                {"query": request.query, "target_pages": request.target_pages}, config=config, stream_mode="updates"
             ):
                 interrupt_events = update.get("__interrupt__", ())
                 if interrupt_events:

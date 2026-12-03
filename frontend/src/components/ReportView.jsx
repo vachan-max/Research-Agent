@@ -79,7 +79,7 @@ export default function ReportView({ report }) {
 const components = {
     // Wrap tables in an overflow container so wide tables scroll horizontally
     table: ({ node, ...props }) => (
-      <div className="my-6 w-full overflow-x-auto rounded-xl border border-slate-200">
+      <div className="my-6 w-full overflow-x-auto rounded-lg border border-slate-200">
         <table className="w-full min-w-[600px] border-collapse text-left text-sm" {...props} />
       </div>
     ),
@@ -101,14 +101,14 @@ const components = {
   }
 
   return (
-    <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+    <article className="overflow-hidden rounded-xl border border-slate-200 bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-7">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
           <FileText size={17} className="text-slate-500" /> Research report
         </div>
         <div className="flex items-center gap-2">
           <button
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
             onClick={copyReport}
             type="button"
           >
@@ -119,7 +119,7 @@ const components = {
             <button
               aria-expanded={menuOpen}
               aria-haspopup="menu"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-700 disabled:cursor-wait disabled:opacity-70"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-700 disabled:cursor-wait disabled:opacity-70"
               disabled={Boolean(exporting)}
               onClick={() => setMenuOpen((open) => !open)}
               type="button"
@@ -129,7 +129,7 @@ const components = {
               {!exporting && <ChevronDown size={13} />}
             </button>
             {menuOpen && (
-              <div className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg" role="menu">
+              <div className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg" role="menu">
                 {[
                   ['pdf', 'PDF Document', 'Portable document'],
                   ['docx', 'Word Document', 'Editable document'],

@@ -8,7 +8,7 @@ const steps = [
 
 export default function StatusTracker({ completedNodes, activeNode, status }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6" aria-label="Research progress">
+    <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6" aria-label="Research progress">
       <div className="mb-5 flex items-start justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-slate-900">Research progress</p>
@@ -23,7 +23,7 @@ export default function StatusTracker({ completedNodes, activeNode, status }) {
           const Icon = step.icon
           return (
             <li className="flex items-center gap-3" key={step.key}>
-              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${done ? 'bg-emerald-50 text-emerald-600' : active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-400'}`}>
+              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md ${done ? 'bg-blue-50 text-blue-600' : active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-400'}`}>
                 {done ? <CheckCircle2 size={18} /> : active ? <Loader2 className="animate-spin" size={17} /> : <Icon size={17} />}
               </span>
               <span className="min-w-0">

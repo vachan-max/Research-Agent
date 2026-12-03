@@ -24,6 +24,7 @@ function parseSseFrame(frame) {
 
 export default function App() {
   const [query, setQuery] = useState('')
+  const [targetPages, setTargetPages] = useState('standard')
   const [status, setStatus] = useState('idle')
   const [currentStep, setCurrentStep] = useState('')
   const [searchResults, setSearchResults] = useState([])
@@ -73,7 +74,7 @@ export default function App() {
       const response = await fetch(`${API_BASE}/api/research/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        body: JSON.stringify({ query: query.trim() }),
+        body: JSON.stringify({ query: query.trim(), target_pages: targetPages }),
         signal: controller.signal,
       })
       if (!response.ok) {
@@ -184,10 +185,10 @@ export default function App() {
   }
 
  return (
-  <div id="top" className="min-h-screen bg-slate-50 text-slate-900 transition-colors">
+  <div id="top" className="app-shell min-h-screen bg-slate-50 text-slate-900 transition-colors">
     <Header theme={theme} onToggleTheme={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} />
     <main className="mx-auto flex max-w-6xl flex-col gap-10 px-5 py-10 sm:px-8 sm:py-14">
-      <SearchBar query={query} setQuery={setQuery} onSubmit={handleSearch} loading={busy} />
+      <SearchBar query={query} setQuery={setQuery} targetPages={targetPages} setTargetPages={setTargetPages} onSubmit={handleSearch} loading={busy} />
       
       {errorMessage && (
         <div role="alert" className="mx-auto flex w-full max-w-3xl items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
@@ -197,7 +198,7 @@ export default function App() {
       )}
 
       {status !== 'idle' && (
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
           {/* Top Section: Progress Tracker */}
           <div className="space-y-4">
             <StatusTracker completedNodes={completedNodes} activeNode={activeNode} status={status} />
